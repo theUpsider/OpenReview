@@ -290,7 +290,7 @@ still rewrites its own URL to `#/review/<documentId>` while a review is open.
 
 | Format     | Path                                                  |
 | ---------- | ----------------------------------------------------- |
-| txt/md/tex | new text revision, unified diff                     |
+| txt/md/tex | new text revision, unified diff                       |
 | docx       | OOXML: `w:ins`/`w:del`, Word comments, run formatting |
 | pdf        | annotated copy via pdf-lib                            |
 
