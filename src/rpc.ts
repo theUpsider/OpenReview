@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { parseExpectation as expectParam } from "./domain/annotations.js";
 import type { AnnotationOrigin, ResolutionState, TriageState } from "./domain/model.js";
 import {
   parseSpeechMode,
@@ -51,6 +52,18 @@ function stringParam(params: Record<string, unknown>, field: string): string {
 function optionalStringParam(params: Record<string, unknown>, field: string): string | undefined {
   const value = params[field];
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function revisionIdsParam(params: Record<string, unknown>): Record<string, string> | undefined {
+  const value = asRecord(params.revisionIds);
+  if (!value) {
+    return undefined;
+  }
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, string] =>
+      entry[0].length > 0 && typeof entry[1] === "string" && entry[1].length > 0,
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /**
@@ -199,6 +212,32 @@ export function registerDocReviewMethods(
       ...(typeof params.by === "string" ? { by: params.by } : {}),
     }),
   );
+  write("docreview.annotations.update", async (params) =>
+    service().updateAnnotation({
+      annotationId: stringParam(params, "annotationId"),
+      patch: params.patch,
+      ...expectParam(params.expect),
+      ...(typeof params.by === "string" ? { by: params.by } : {}),
+      origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
+    }),
+  );
+  write("docreview.annotations.bulk", async (params) =>
+    service().bulkUpdate({
+      documentId: stringParam(params, "documentId"),
+      changes: Array.isArray(params.changes)
+        ? params.changes.map((entry) => {
+            const change = asRecord(entry) ?? {};
+            return {
+              annotationId: typeof change.annotationId === "string" ? change.annotationId : "",
+              patch: change.patch,
+              ...expectParam(change.expect),
+            };
+          })
+        : [],
+      ...(typeof params.by === "string" ? { by: params.by } : {}),
+      origin: (params.origin === "agent" ? "agent" : "human") as AnnotationOrigin,
+    }),
+  );
   write("docreview.annotations.dictate", async (params) => {
     const via = params.via;
     if (via !== "dictation" && via !== "session-audio") {
@@ -292,6 +331,100 @@ export function registerDocReviewMethods(
       documentId: stringParam(params, "documentId"),
       ...(typeof params.author === "string" ? { author: params.author } : {}),
       ...(typeof params.note === "string" ? { note: params.note } : {}),
+    }),
+  );
+  // One-click review lifecycle (domain/status.ts): every action answers the new state.
+  const documentIds = (params: Record<string, unknown>): string[] => {
+    const many = Array.isArray(params.documentIds)
+      ? params.documentIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : [];
+    const one = optionalStringParam(params, "documentId");
+    const ids = [...new Set(one ? [one, ...many] : many)];
+    if (ids.length === 0) {
+      throw new Error("documentId or documentIds is required");
+    }
+    if (ids.length > 200) {
+      throw new Error("at most 200 documents per action");
+    }
+    return ids;
+  };
+  const each = async (
+    params: Record<string, unknown>,
+    run: (documentId: string) => Promise<unknown>,
+  ) => {
+    const results = [];
+    for (const documentId of documentIds(params)) {
+      results.push(await run(documentId));
+    }
+    return { results };
+  };
+  write("docreview.review.accept", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return each(params, (documentId) =>
+      service().accept({
+        documentId,
+        ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+        ...(revisionIds ? { revisionIds } : {}),
+      }),
+    );
+  });
+  write("docreview.review.return", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return each(params, (documentId) =>
+      service().returnDocument({
+        documentId,
+        ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
+        ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+        ...(revisionIds ? { revisionIds } : {}),
+      }),
+    );
+  });
+  write("docreview.review.reopen", async (params) =>
+    each(params, (documentId) => service().reopen({ documentId })),
+  );
+  write("docreview.review.release", async (params) =>
+    service().release({
+      documentId: stringParam(params, "documentId"),
+      revisionId: stringParam(params, "revisionId"),
+      sha256: stringParam(params, "sha256"),
+    }),
+  );
+  write("docreview.review.withdraw", async (params) =>
+    each(params, (documentId) => service().withdraw({ documentId })),
+  );
+  write("docreview.review.incorporate", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return service().incorporate({
+      documentId: stringParam(params, "documentId"),
+      accept: params.accept === true,
+      ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+      ...(revisionIds ? { revisionIds } : {}),
+    });
+  });
+  write("docreview.feedback.retry", async (params) => ({
+    feedback: await service().retryFeedback({ deliveryId: stringParam(params, "deliveryId") }),
+  }));
+  write("docreview.documents.archive", async (params) =>
+    service().archive({
+      documentIds: documentIds(params),
+      ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
+    }),
+  );
+  write("docreview.documents.restore", async (params) =>
+    service().restore({ documentId: stringParam(params, "documentId") }),
+  );
+  read("docreview.documents.archived", async () => service().archived());
+  read("docreview.documents.attention", async () => service().attention());
+  read("docreview.revision.changes", async (params) =>
+    service().changes(stringParam(params, "documentId")),
+  );
+  write("docreview.revision.revertChanges", async (params) =>
+    service().revertChanges({
+      documentId: stringParam(params, "documentId"),
+      revisionId: stringParam(params, "revisionId"),
+      indexes: Array.isArray(params.indexes)
+        ? params.indexes.filter((index): index is number => Number.isInteger(index))
+        : [],
     }),
   );
   write("docreview.preannotation.run", async (params) =>

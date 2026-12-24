@@ -901,10 +901,9 @@ it("selects shifted Word text after write-back without replaying old tracked cha
   });
   expect(second.currentRevision.baseSha256).toBe(first.sha256);
   expect(second.currentRevision.appliedAnnotationIds).toEqual([current!.id]);
-  expect(second.currentRevision.skipped).toContainEqual({
-    annotationId: old!.id,
-    reason: expect.stringMatching(/earlier revision/u),
-  });
+  // The first write-back applied the old remark, so it is done and not offered again.
+  expect(old).toMatchObject({ resolution: "done" });
+  expect(second.currentRevision.skipped.map((entry) => entry.annotationId)).not.toContain(old!.id);
   const written = await fs.readFile(
     path.join(
       ui.base,
@@ -943,11 +942,8 @@ it("keeps an open edit and its unsaved text when another remark is triaged", asy
   const editor = ui.query(`${card(first.id)} .edit-form textarea`) as HTMLTextAreaElement;
   editor.value = "Remark A, not saved yet";
   ui.click(`${card(second.id)} [data-triage="accepted"]`);
-  await vi.waitFor(() =>
-    expect(
-      ui.query(`${card(second.id)} [data-triage="accepted"]`).getAttribute("aria-pressed"),
-    ).toBe("true"),
-  );
+  // One-click accept moves the other remark to the queue "accepted, will be incorporated".
+  await vi.waitFor(() => expect(ui.query(`#queued-list ${card(second.id)}`)).toBeTruthy());
   expect(ui.query(`${card(first.id)} .edit-form textarea`)).toBe(editor);
   expect(editor.value).toBe("Remark A, not saved yet");
   ui.click(`${card(first.id)} .edit-form button[type="submit"]`);

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Annotation } from "./domain/model.js";
 import type { SpeechAlignment, SpeechMarkRef, SpeechMode, SpeechSegment } from "./domain/speech.js";
+import type { LifecycleEntry } from "./domain/status.js";
 import type { Verdict } from "./domain/verdict.js";
 import { DocReviewError } from "./errors.js";
 import { sha256Hex } from "./hash.js";
@@ -70,6 +71,8 @@ export type RevisionRecord = {
   skipped: { annotationId: string; reason: string }[];
   diff?: { patch: string; added: number; removed: number; hunks: number; coarse?: string };
   note?: string;
+  /** Who produced it; older revisions are told apart by `author`. */
+  via?: "ingest" | "agent" | "write-back";
 };
 
 export type SpeechSessionRecord = {
@@ -96,6 +99,8 @@ export type DocumentSnapshot = {
   annotations: Annotation[];
   verdicts: Verdict[];
   speech: SpeechSessionRecord[];
+  /** Reviewer actions that are not verdicts (incorporate, reopen, withdrawn accept). */
+  lifecycle?: LifecycleEntry[];
 };
 
 export type StoreEvent = Record<string, unknown> & { type: string; at: string };
@@ -370,6 +375,25 @@ export class DocReviewStore {
     return revisions;
   }
 
+  /** One revision manifest, without reading the others. */
+  async readRevision(documentId: string, revisionId: string): Promise<RevisionRecord | undefined> {
+    if (!/^[A-Za-z0-9_-]+$/u.test(revisionId)) {
+      return undefined;
+    }
+    return readJson<RevisionRecord>(
+      path.join(this.revisionDir(documentId, revisionId), "manifest.json"),
+    );
+  }
+
+  /** Where a revision's file lies on disk; handed to the creator with the feedback. */
+  revisionPayloadPath(documentId: string, revision: RevisionRecord): string {
+    return path.join(
+      this.revisionDir(documentId, revision.id),
+      "payload",
+      path.basename(revision.payloadName),
+    );
+  }
+
   async readRevisionPayload(documentId: string, revision: RevisionRecord): Promise<Uint8Array> {
     const file = path.join(
       this.revisionDir(documentId, revision.id),
@@ -380,24 +404,53 @@ export class DocReviewStore {
   }
 
   async saveAnnotation(documentId: string, annotation: Annotation): Promise<void> {
+    await this.saveAnnotations(documentId, [annotation]);
+  }
+
+  /**
+   * Writes several remarks with one snapshot replacement, so a bulk change lands
+   * completely or not at all. Deletion and restore are logged as their own events.
+   */
+  async saveAnnotations(documentId: string, annotations: readonly Annotation[]): Promise<void> {
+    if (annotations.length === 0) {
+      return;
+    }
     const at = new Date().toISOString();
     const snapshot = await this.readSnapshot(documentId, at);
-    const index = snapshot.annotations.findIndex((candidate) => candidate.id === annotation.id);
-    if (index < 0) {
-      snapshot.annotations.push(annotation);
-    } else {
-      snapshot.annotations[index] = annotation;
+    const events: StoreEvent[] = [];
+    for (const annotation of annotations) {
+      const index = snapshot.annotations.findIndex((candidate) => candidate.id === annotation.id);
+      const previous = index < 0 ? undefined : snapshot.annotations[index];
+      if (index < 0) {
+        snapshot.annotations.push(annotation);
+      } else {
+        snapshot.annotations[index] = annotation;
+      }
+      const wasDeleted = Boolean(previous?.deletedAt);
+      const isDeletedNow = Boolean(annotation.deletedAt);
+      const type =
+        index < 0
+          ? "annotation.created"
+          : !wasDeleted && isDeletedNow
+            ? "annotation.deleted"
+            : wasDeleted && !isDeletedNow
+              ? "annotation.restored"
+              : "annotation.updated";
+      events.push({
+        type,
+        at,
+        annotationId: annotation.id,
+        triage: annotation.triage,
+        resolution: annotation.resolution,
+        history: annotation.history.length,
+        ...(annotation.queuedAt === undefined ? {} : { queued: true }),
+      });
     }
     snapshot.updatedAt = at;
     await this.writeSnapshot(documentId, snapshot);
-    await this.appendEvent(documentId, {
-      type: index < 0 ? "annotation.created" : "annotation.updated",
-      at,
-      annotationId: annotation.id,
-      triage: annotation.triage,
-      resolution: annotation.resolution,
-      history: annotation.history.length,
-    });
+    for (const event of events) {
+      await this.appendEvent(documentId, event);
+    }
   }
 
   async saveVerdict(documentId: string, verdict: Verdict): Promise<void> {
@@ -413,6 +466,15 @@ export class DocReviewStore {
       decidedBy: verdict.decidedBy,
       unresolved: verdict.unresolvedAnnotationIds.length,
     });
+  }
+
+  /** Appends one reviewer action; the status is derived from it, never stored. */
+  async appendLifecycle(documentId: string, entry: LifecycleEntry): Promise<void> {
+    const snapshot = await this.readSnapshot(documentId, entry.at);
+    snapshot.lifecycle = [...(snapshot.lifecycle ?? []), entry];
+    snapshot.updatedAt = entry.at;
+    await this.writeSnapshot(documentId, snapshot);
+    await this.appendEvent(documentId, { ...entry, type: `review.${entry.type}` });
   }
 
   async saveSpeechSession(documentId: string, session: SpeechSessionRecord): Promise<void> {

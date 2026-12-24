@@ -32,7 +32,22 @@ function mount(
     }
     switch (method) {
       case "docreview.documents.list":
-        return { documents: [doc("one"), doc("two")] };
+        return {
+          documents: [
+            {
+              ...doc("one"),
+              annotations: 2,
+              openAnnotations: 1,
+              review: { state: "in-review", group: "waiting", openAnnotations: 1 },
+            },
+            {
+              ...doc("two"),
+              annotations: 2,
+              openAnnotations: 0,
+              review: { state: "accepted", group: "done", openAnnotations: 0 },
+            },
+          ],
+        };
       case "docreview.status":
         return { annotations: 2, openAnnotations: id === "one" ? 1 : 0 };
       case "docreview.review.snapshot":
@@ -155,12 +170,15 @@ it("mounts the native page, joins the review RPCs and routes links and ingest vi
   );
   await ui.ready();
   expect(ui.root.querySelector("iframe")).toBeNull();
-  expect(ui.query(".doc-item").textContent).toContain("1 open");
-  expect(ui.query('[data-id="two"]').textContent).toContain("2 remarks");
+  expect(ui.query(".doc-item").textContent).toContain("1 open remarks");
+  expect(ui.query(".doc-item").textContent).toContain("In review");
+  // Accepted documents leave "Waiting for you" for the collapsed "Done" section.
+  expect(ui.query('[data-section="done"] [data-id="two"]').textContent).toContain("Accepted");
+  expect(ui.query('[data-section="waiting"] h3').textContent).toContain("(1)");
   expect(ui.query("#doc").textContent).toBe("one line");
   expect(ui.query("#live-toggle").getAttribute("aria-pressed")).toBe("false");
   expect(ui.query('[data-slot="live-state"]').textContent).toBe("Microphone off");
-  for (const method of ["status", "review.snapshot", "document.read"]) {
+  for (const method of ["review.snapshot", "document.read"]) {
     expect(ui.request).toHaveBeenCalledWith("docreview." + method, { documentId: "one" });
   }
   const link = ui.query('[data-id="two"]');
@@ -288,6 +306,57 @@ it("sends editor actions to their scoped RPCs and surfaces Gateway errors", asyn
   });
 });
 
+it("reads the ShadowRoot selection and keeps viewport coordinates for the context menu", async () => {
+  const ui = mount();
+  await ui.ready();
+  const range = ui.dom.window.document.createRange();
+  range.selectNodeContents(ui.query("#doc mark"));
+  Object.defineProperty(ui.root, "getSelection", {
+    value: () => ({ rangeCount: 1, getRangeAt: () => range }),
+  });
+  Object.defineProperty(ui.root.host, "getBoundingClientRect", {
+    value: () => ({ left: 100, top: 200, right: 500, bottom: 600, width: 400, height: 400 }),
+  });
+  ui.query("#doc").dispatchEvent(
+    new ui.dom.window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 12,
+      clientY: 34,
+    }),
+  );
+  const menu = ui.query("#ctx-menu");
+  expect(menu.hidden).toBe(false);
+  expect(menu.textContent).toContain("Highlight");
+  expect(menu.textContent).not.toContain("Redo");
+  expect(menu.style.left).toBe("12px");
+  expect(menu.style.top).toBe("34px");
+});
+
+it("resolves a composed ShadowRoot selection when the ShadowRoot has no getSelection", async () => {
+  const ui = mount();
+  await ui.ready();
+  const range = ui.dom.window.document.createRange();
+  range.selectNodeContents(ui.query("#doc mark"));
+  Object.defineProperty(ui.root, "getSelection", { configurable: true, value: undefined });
+  Object.defineProperty(ui.dom.window, "getSelection", {
+    configurable: true,
+    value: () => ({ rangeCount: 0, getComposedRanges: () => [range] }),
+  });
+  ui.query("#doc").dispatchEvent(
+    new ui.dom.window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 20,
+      clientY: 20,
+    }),
+  );
+  const menu = ui.query("#ctx-menu");
+  expect(menu.hidden).toBe(false);
+  expect(menu.textContent).toContain("Highlight");
+  expect(menu.textContent).not.toContain("Redo");
+});
+
 it("ignores late responses after selecting another document or aborting the view", async () => {
   const first = Promise.withResolvers<{ text: string }>();
   const last = Promise.withResolvers<{ text: string }>();
@@ -316,28 +385,24 @@ it("ignores late responses after selecting another document or aborting the view
   expect(ui.query("#doc").textContent).toBe("");
 });
 
-it("limits status fan-out and stops starting batches on disposal", async () => {
-  const pending = Promise.withResolvers<unknown>();
+it("loads the list with one request and no per-row status calls", async () => {
   const ui = mount("", true, (method) => {
     if (method === "docreview.documents.list") {
       return Promise.resolve({
-        documents: Array.from({ length: 10 }, (_, id) => ({ id: String(id) })),
+        documents: Array.from({ length: 10 }, (_, id) => ({
+          id: String(id),
+          name: id + ".md",
+          format: "markdown",
+        })),
       });
-    }
-    if (method === "docreview.status") {
-      return pending.promise;
     }
     return undefined;
   });
-  const statusCalls = () =>
-    ui.request.mock.calls.filter(([method]) => method === "docreview.status");
-  await vi.waitFor(() => expect(statusCalls()).toHaveLength(4));
+  await vi.waitFor(() =>
+    expect(ui.query('[data-section="waiting"] .count').textContent).toBe("(10)"),
+  );
+  expect(ui.request.mock.calls.filter(([method]) => method === "docreview.status")).toHaveLength(0);
   ui.dispose();
-  pending.resolve({ annotations: 0, openAnnotations: 0 });
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  expect(statusCalls()).toHaveLength(4);
 });
 
 it("explains fallback and requires open accepted or edited remarks", async () => {
