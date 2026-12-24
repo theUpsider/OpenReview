@@ -1,6 +1,6 @@
 {
   "name": "openclaw-docreview",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenReview: document review for OpenClaw with annotations, speech and versioned revisions.",
   "license": "MIT",
   "files": [
