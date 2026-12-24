@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { archiveDocuments, listArchived, restoreDocument, withHygieneLock } from "./archive.js";
 import { deriveStatus } from "./domain/status.js";
 import type { CardFacts, CardFeedbackInput, FeedbackPorts } from "./lifecycle.js";
+import { FeedbackOutbox } from "./feedback.js";
 import { cleanFileName, displayTitle } from "./lifecycle.js";
 import { createDocReviewService, type DocReviewService } from "./service.js";
 
@@ -289,6 +290,35 @@ describe("one-click decisions and the feedback outbox", () => {
     });
   });
 
+  it("retries a transient card error instead of marking Workboard permanently unavailable", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent, {
+      feedback: ports(sent, {
+        failCard: 1,
+        cardError: "card attachment is not available right now",
+      }),
+    });
+    await svc.init();
+    const { document } = await ingest(svc, "Text", { agentId: "ops", cardId: "card-1" });
+    await svc.accept({ documentId: document.id });
+    advance(61_000);
+    await svc.deliverFeedback();
+    let [record] = await svc.feedbackRecords(document.id);
+    expect(record).toMatchObject({ state: "pending", attempts: 1, steps: {} });
+    expect(record?.detail).toBeUndefined();
+    expect(sent.cards).toHaveLength(0);
+    advance(31_000);
+    await svc.deliverFeedback();
+    expect(sent.cards).toHaveLength(1);
+    expect(sent.cards[0]).toMatchObject({ cardId: "card-1", outcome: "accepted" });
+    [record] = await svc.feedbackRecords(document.id);
+    expect(record).toMatchObject({
+      state: "delivered",
+      steps: { card: true, wake: true },
+    });
+    expect(record?.detail).toBeUndefined();
+  });
+
   it("falls back to the agent's main session when the creating session is gone", async () => {
     const sent: Sent = { cards: [], wakes: [] };
     const svc = service(sent);
@@ -301,6 +331,61 @@ describe("one-click decisions and the feedback outbox", () => {
     advance(61_000);
     await svc.deliverFeedback();
     expect(sent.wakes.map((wake) => wake.sessionKey)).toEqual(["agent:writer:main"]);
+  });
+
+  it("accepts with a matching legacy revisionId and revisionIds map", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent);
+    await svc.init();
+    const legacy = await ingest(svc, "Legacy text", {}, "chat:legacy");
+    const accepted = await svc.accept({
+      documentId: legacy.document.id,
+      revisionId: legacy.revision.id,
+    });
+    expect(accepted.status.state).toBe("accepted");
+    const mapped = await ingest(svc, "Mapped text", {}, "chat:mapped");
+    const mappedAccepted = await svc.accept({
+      documentId: mapped.document.id,
+      revisionIds: { [mapped.document.id]: mapped.revision.id },
+    });
+    expect(mappedAccepted.status.state).toBe("accepted");
+  });
+
+  it("logs a failing outbox tick triggered by revise without failing the revision", async () => {
+    const logs: string[] = [];
+    const svc = service({ cards: [], wakes: [] }, { log: (message: string) => logs.push(message) });
+    await svc.init();
+    const { document, revision } = await ingest(svc, "Alpha beta", { agentId: "writer" });
+    const remark = await svc.createAnnotation({
+      documentId: document.id,
+      tool: "comment",
+      body: "Beta gross",
+      quote: "beta",
+      range: { start: 6, end: 10 },
+    });
+    const read = await svc.readDocument(document.id);
+    const tick = vi
+      .spyOn(FeedbackOutbox.prototype, "tick")
+      .mockRejectedValueOnce(new Error("tick boom"));
+    try {
+      const next = await svc.revise(
+        {
+          documentId: document.id,
+          revisionId: revision.id,
+          reviewToken: read.reviewToken,
+          text: "Alpha Beta",
+          appliedAnnotationIds: [remark.id],
+          skipped: [],
+        },
+        "writer",
+      );
+      expect(next.documentId).toBe(document.id);
+      await vi.waitFor(() =>
+        expect(logs.some((line) => line.includes("feedback outbox pass failed"))).toBe(true),
+      );
+    } finally {
+      tick.mockRestore();
+    }
   });
 
   it("refuses a stale revisionId for accept, return and incorporate", async () => {

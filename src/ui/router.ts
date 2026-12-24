@@ -74,6 +74,18 @@ function str(body: Record<string, unknown>, field: string): string {
   return value;
 }
 
+function revisionIdsOf(body: Record<string, unknown>): Record<string, string> | undefined {
+  const value = body.revisionIds;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(
+    (entry): entry is [string, string] =>
+      entry[0].length > 0 && typeof entry[1] === "string" && entry[1].length > 0,
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function annotationRequest(body: Record<string, unknown>): CreateAnnotationRequest {
   const request: CreateAnnotationRequest = {
     documentId: str(body, "documentId"),
@@ -197,23 +209,31 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         return;
       }
       const lifecycle: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
-        "/api/review/accept": async (body) => ({
-          results: await eachDocument(body, (documentId) =>
-            service().accept({
-              documentId,
-              ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
-            }),
-          ),
-        }),
-        "/api/review/return": async (body) => ({
-          results: await eachDocument(body, (documentId) =>
-            service().returnDocument({
-              documentId,
-              ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
-              ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
-            }),
-          ),
-        }),
+        "/api/review/accept": async (body) => {
+          const revisionIds = revisionIdsOf(body);
+          return {
+            results: await eachDocument(body, (documentId) =>
+              service().accept({
+                documentId,
+                ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
+                ...(revisionIds ? { revisionIds } : {}),
+              }),
+            ),
+          };
+        },
+        "/api/review/return": async (body) => {
+          const revisionIds = revisionIdsOf(body);
+          return {
+            results: await eachDocument(body, (documentId) =>
+              service().returnDocument({
+                documentId,
+                ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+                ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
+                ...(revisionIds ? { revisionIds } : {}),
+              }),
+            ),
+          };
+        },
         "/api/review/reopen": async (body) => ({
           results: await eachDocument(body, (documentId) => service().reopen({ documentId })),
         }),
@@ -226,12 +246,15 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
         "/api/review/withdraw": async (body) => ({
           results: await eachDocument(body, (documentId) => service().withdraw({ documentId })),
         }),
-        "/api/review/incorporate": async (body) =>
-          service().incorporate({
+        "/api/review/incorporate": async (body) => {
+          const revisionIds = revisionIdsOf(body);
+          return service().incorporate({
             documentId: str(body, "documentId"),
             accept: body.accept === true,
             ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
-          }),
+            ...(revisionIds ? { revisionIds } : {}),
+          });
+        },
         "/api/feedback/retry": async (body) => ({
           feedback: await service().retryFeedback({ deliveryId: str(body, "deliveryId") }),
         }),

@@ -87,6 +87,52 @@ describe("one document in several formats", () => {
     await svc.withdraw({ documentId: text.document.id }).catch(() => undefined);
   });
 
+  it("binds decisions to every format member revision", async () => {
+    const wakes: { sessionKey: string; text: string }[] = [];
+    const svc = setup(wakes);
+    await svc.init();
+    const origin = { agentId: "writer", sessionKey: "agent:writer:chat" };
+    const md = await svc.ingestBytesIdempotent({
+      name: "01-Mietvertrag.md",
+      bytes: encoder.encode("# Mietvertrag\n"),
+      reference: "chat:md-revision",
+      origin,
+    });
+    const txt = await svc.ingestBytesIdempotent({
+      name: "01-Mietvertrag.txt",
+      bytes: encoder.encode("Mietvertrag\n"),
+      reference: "chat:txt-revision",
+      origin,
+    });
+    const rows = await svc.listDocuments();
+    const primary = rows.find((row) => !row.siblingOf)!;
+    expect(primary.formats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: md.document.id, revisionId: md.revision.id }),
+        expect.objectContaining({ id: txt.document.id, revisionId: txt.revision.id }),
+      ]),
+    );
+    const revisions = {
+      [md.document.id]: md.revision.id,
+      [txt.document.id]: txt.revision.id,
+    };
+    const stale = { ...revisions, [txt.document.id]: "rev_stale" };
+    await expect(
+      svc.accept({ documentId: md.document.id, revisionIds: stale }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before accepting/u);
+    await expect(
+      svc.returnDocument({ documentId: md.document.id, revisionIds: stale }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before returning/u);
+    await expect(
+      svc.incorporate({ documentId: md.document.id, revisionIds: stale }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before incorporating/u);
+    expect((await svc.reviewStatus(md.document.id)).state).toBe("new");
+    expect((await svc.reviewStatus(txt.document.id)).state).toBe("new");
+    const accepted = await svc.accept({ documentId: md.document.id, revisionIds: revisions });
+    expect(accepted.status.state).toBe("accepted");
+    expect((await svc.reviewStatus(txt.document.id)).state).toBe("accepted");
+  });
+
   it("refuses to withdraw when a sibling format was already told", async () => {
     const wakes: { sessionKey: string; text: string }[] = [];
     const svc = setup(wakes);

@@ -559,6 +559,82 @@ describe("OpenReview standalone route", () => {
     expect(payload.annotations).toHaveLength(0);
   });
 
+  it("forwards revisionIds through accept, return and incorporate", async () => {
+    const current = await service.readDocument(documentId);
+    const stale = await call("POST", BASE + "/api/review/accept", {
+      documentIds: [documentId],
+      revisionIds: { [documentId]: "rev_stale" },
+    });
+    expect(stale.status()).toBe(400);
+    expect((stale.json() as { error: string }).error).toContain("review it before accepting");
+    const accepted = await call("POST", BASE + "/api/review/accept", {
+      documentIds: [documentId],
+      revisionIds: { [documentId]: current.currentRevision.id },
+    });
+    expect(accepted.status()).toBe(200);
+    expect(
+      (accepted.json() as { results: { documentId: string; status: { state: string } }[] })
+        .results[0],
+    ).toMatchObject({ documentId, status: { state: "accepted" } });
+
+    const legacyDoc = await service.ingestBytes({
+      name: "legacy.txt",
+      bytes: new TextEncoder().encode("Legacy me\n"),
+    });
+    const legacyAccepted = await call("POST", BASE + "/api/review/accept", {
+      documentId: legacyDoc.document.id,
+      revisionId: legacyDoc.revision.id,
+    });
+    expect(legacyAccepted.status()).toBe(200);
+    expect(
+      (legacyAccepted.json() as { results: { status: { state: string } }[] }).results[0]?.status
+        .state,
+    ).toBe("accepted");
+
+    const returnDoc = await service.ingestBytes({
+      name: "return.txt",
+      bytes: new TextEncoder().encode("Return me\n"),
+    });
+    const staleReturn = await call("POST", BASE + "/api/review/return", {
+      documentId: returnDoc.document.id,
+      revisionIds: { [returnDoc.document.id]: "rev_stale" },
+    });
+    expect(staleReturn.status()).toBe(400);
+    expect((staleReturn.json() as { error: string }).error).toContain("before returning");
+    const returned = await call("POST", BASE + "/api/review/return", {
+      documentId: returnDoc.document.id,
+      reason: "Bitte pruefen",
+      revisionIds: { [returnDoc.document.id]: returnDoc.revision.id },
+    });
+    expect(returned.status()).toBe(200);
+    expect(
+      (returned.json() as { results: { status: { state: string } }[] }).results[0]?.status.state,
+    ).toBe("returned");
+
+    const incorporateDoc = await service.ingestBytes({
+      name: "incorporate.txt",
+      bytes: new TextEncoder().encode("Incorporate me\n"),
+    });
+    const staleIncorporate = await call("POST", BASE + "/api/review/incorporate", {
+      documentId: incorporateDoc.document.id,
+      accept: true,
+      revisionIds: { [incorporateDoc.document.id]: "rev_stale" },
+    });
+    expect(staleIncorporate.status()).toBe(400);
+    expect((staleIncorporate.json() as { error: string }).error).toContain(
+      "before incorporating",
+    );
+    const incorporated = await call("POST", BASE + "/api/review/incorporate", {
+      documentId: incorporateDoc.document.id,
+      accept: true,
+      revisionIds: { [incorporateDoc.document.id]: incorporateDoc.revision.id },
+    });
+    expect(incorporated.status()).toBe(200);
+    expect((incorporated.json() as { status: { state: string } }).status.state).toBe(
+      "incorporating",
+    );
+  });
+
   it("creates an annotation from the page", async () => {
     const created = await createRemark();
     expect(created.status()).toBe(200);

@@ -94,23 +94,39 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
       signal.throwIfAborted();
       return documents;
     },
-    accept: (documentIds: string[], revisionId?: string) =>
-      write("docreview.review.accept", { documentIds, ...(revisionId ? { revisionId } : {}) }),
-    returnDocument: (documentId: string, reason?: string, revisionId?: string) =>
+    accept: (documentIds: string[], revisionId?: string, revisionIds?: Record<string, string>) =>
+      write("docreview.review.accept", {
+        documentIds,
+        ...(revisionId ? { revisionId } : {}),
+        ...(revisionIds && Object.keys(revisionIds).length > 0 ? { revisionIds } : {}),
+      }),
+    returnDocument: (
+      documentId: string,
+      reason?: string,
+      revisionId?: string,
+      revisionIds?: Record<string, string>,
+    ) =>
       write("docreview.review.return", {
         documentId,
         ...(reason ? { reason } : {}),
         ...(revisionId ? { revisionId } : {}),
+        ...(revisionIds && Object.keys(revisionIds).length > 0 ? { revisionIds } : {}),
       }),
     reopen: (documentIds: string[]) => write("docreview.review.reopen", { documentIds }),
     withdraw: (documentId: string) => write("docreview.review.withdraw", { documentId }),
     release: (input: { documentId: string; revisionId: string; sha256: string }) =>
       write("docreview.review.release", input),
-    incorporate: (documentId: string, accept: boolean, revisionId?: string) =>
+    incorporate: (
+      documentId: string,
+      accept: boolean,
+      revisionId?: string,
+      revisionIds?: Record<string, string>,
+    ) =>
       write("docreview.review.incorporate", {
         documentId,
         accept,
         ...(revisionId ? { revisionId } : {}),
+        ...(revisionIds && Object.keys(revisionIds).length > 0 ? { revisionIds } : {}),
       }),
     retryFeedback: (deliveryId: string) => write("docreview.feedback.retry", { deliveryId }),
     archive: (documentIds: string[]) => write("docreview.documents.archive", { documentIds }),

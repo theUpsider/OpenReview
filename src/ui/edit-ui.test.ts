@@ -40,7 +40,14 @@ function remark(id: string, start: number, end: number, extra: Partial<Annotatio
 }
 
 /** Mounts the native page against a fake gateway that applies changes with the real domain rules. */
-function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
+function mount(
+  options: {
+    locale?: string;
+    annotations?: Annotation[];
+    documents?: Record<string, unknown>[];
+    revisionId?: string;
+  } = {},
+) {
   const dom = new JSDOM("<main></main>", { pretendToBeVisual: true });
   const container = dom.window.document.querySelector("main")!;
   const abort = new AbortController();
@@ -54,24 +61,25 @@ function mount(options: { locale?: string; annotations?: Annotation[] } = {}) {
       triage: "pending",
     }),
   ];
-  const doc = { id: "one", name: "one.txt", format: "text" };
+  const revisionId = options.revisionId ?? "rev1";
+  const doc = { id: "one", name: "one.txt", format: "text", revisionId };
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     switch (method) {
       case "docreview.documents.list":
-        return { documents: [doc] };
+        return { documents: options.documents ?? [doc] };
       case "docreview.status":
         return { annotations: stored.length, openAnnotations: 1 };
       case "docreview.review.snapshot":
         return {
           document: doc,
-          revisionId: "rev1",
+          revisionId,
           annotations: stored.filter((entry) => !entry.deletedAt),
           revisions: [],
         };
       case "docreview.document.read":
         return {
           text: "one line of text",
-          currentRevision: { id: "rev1" },
+          currentRevision: { id: revisionId },
           reviewToken: "t1",
           origin: { agentId: "main", fallback: false },
         };
@@ -346,7 +354,7 @@ it("opens the marker menu on right click and changes type and colour as one undo
   );
 });
 
-it("sends the open revisionId for single accept, return and incorporate decisions", async () => {
+it("sends the open revisionId and revisionIds for single accept, return and incorporate decisions", async () => {
   const acceptUi = mount({ annotations: [] });
   await acceptUi.ready();
   acceptUi.click(acceptUi.$("#decide-primary")!);
@@ -354,6 +362,7 @@ it("sends the open revisionId for single accept, return and incorporate decision
     expect(acceptUi.request).toHaveBeenCalledWith("docreview.review.accept", {
       documentIds: ["one"],
       revisionId: "rev1",
+      revisionIds: { one: "rev1" },
     }),
   );
 
@@ -371,6 +380,7 @@ it("sends the open revisionId for single accept, return and incorporate decision
       documentId: "one",
       reason: "Quellen fehlen",
       revisionId: "rev1",
+      revisionIds: { one: "rev1" },
     }),
   );
 
@@ -385,6 +395,89 @@ it("sends the open revisionId for single accept, return and incorporate decision
       documentId: "one",
       accept: true,
       revisionId: "rev1",
+      revisionIds: { one: "rev1" },
+    }),
+  );
+});
+
+it("sends revisionIds for quick accept, bulk accept and format-group decisions", async () => {
+  const formats = [
+    { id: "one", format: "text", revisionId: "rev-list-one" },
+    { id: "one-pdf", format: "pdf", revisionId: "rev-pdf" },
+  ];
+  const review = (revisionId: string) => ({
+    state: "new",
+    group: "waiting",
+    since: "2026-12-22T10:00:00.000Z",
+    revisionId,
+    openAnnotations: 0,
+  });
+  const documents = [
+    {
+      id: "one",
+      name: "one.txt",
+      format: "text",
+      revisionId: "rev-list-one",
+      formats,
+      review: review("rev-list-one"),
+    },
+    {
+      id: "one-pdf",
+      name: "one.pdf",
+      format: "pdf",
+      revisionId: "rev-pdf",
+      formats,
+      siblingOf: "one",
+      review: review("rev-pdf"),
+    },
+    {
+      id: "two",
+      name: "two.txt",
+      format: "text",
+      revisionId: "rev2",
+      review: review("rev2"),
+    },
+  ];
+  const rowOf = (ui: ReturnType<typeof mount>, id: string) =>
+    ui.$('.doc-item[data-id="' + id + '"]')!.closest(".doc-row")!;
+
+  const quickUi = mount({ annotations: [], documents, revisionId: "rev-one" });
+  await quickUi.ready();
+  quickUi.click(rowOf(quickUi, "two").querySelector(".doc-quick")!);
+  await vi.waitFor(() =>
+    expect(quickUi.request).toHaveBeenCalledWith("docreview.review.accept", {
+      documentIds: ["two"],
+      revisionIds: { two: "rev2" },
+    }),
+  );
+
+  const bulkUi = mount({ annotations: [], documents, revisionId: "rev-one" });
+  await bulkUi.ready();
+  rowOf(bulkUi, "one").querySelector<HTMLInputElement>("input.doc-check")!.click();
+  rowOf(bulkUi, "two").querySelector<HTMLInputElement>("input.doc-check")!.click();
+  bulkUi.click(bulkUi.$('[data-bulk="accept"]')!);
+  await vi.waitFor(() =>
+    expect(bulkUi.request).toHaveBeenCalledWith("docreview.review.accept", {
+      documentIds: ["one", "two"],
+      revisionIds: { one: "rev-one", "one-pdf": "rev-pdf", two: "rev2" },
+    }),
+  );
+
+  const groupUi = mount({ annotations: [], documents, revisionId: "rev-one" });
+  await groupUi.ready();
+  groupUi.click(groupUi.$("#decide-more")!);
+  groupUi.click(groupUi.$('#decide-menu button[data-tone="danger"]')!);
+  (groupUi.$("#return-reason") as HTMLInputElement).value = "Quellen fehlen";
+  const form = groupUi.$("#return-form")!;
+  form.dispatchEvent(
+    new form.ownerDocument.defaultView!.Event("submit", { bubbles: true, cancelable: true }),
+  );
+  await vi.waitFor(() =>
+    expect(groupUi.request).toHaveBeenCalledWith("docreview.review.return", {
+      documentId: "one",
+      reason: "Quellen fehlen",
+      revisionId: "rev-one",
+      revisionIds: { one: "rev-one", "one-pdf": "rev-pdf" },
     }),
   );
 });

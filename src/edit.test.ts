@@ -409,4 +409,76 @@ describe("annotation edits (service and gateway)", () => {
     expect(next).toMatchObject({ ...legacy, history: expect.any(Array) });
     expect(next.queuedAt).toBeTruthy();
   });
+
+  it("forwards revisionIds and keeps matching revisionId accepted through the gateway", async () => {
+    const call = gateway();
+    const make = (name: string) =>
+      service.ingestBytesIdempotent({
+        name,
+        reference: `card:${name}`,
+        bytes: encoder.encode(name),
+        origin: { agentId: "editor" },
+      });
+    const legacy = await make("legacy.md");
+    const legacyAccepted = await call("docreview.review.accept", {
+      documentIds: [legacy.document.id],
+      revisionId: legacy.revision.id,
+    });
+    expect(legacyAccepted.ok).toBe(true);
+    expect(legacyAccepted.payload).toMatchObject({
+      results: [{ documentId: legacy.document.id, status: { state: "accepted" } }],
+    });
+
+    const accept = await make("accept.md");
+    const staleAccept = await call("docreview.review.accept", {
+      documentIds: [accept.document.id],
+      revisionIds: { [accept.document.id]: "rev_stale" },
+    });
+    expect(staleAccept.ok).toBe(false);
+    expect(staleAccept.error?.message).toContain("review it before accepting");
+    const accepted = await call("docreview.review.accept", {
+      documentIds: [accept.document.id],
+      revisionIds: { [accept.document.id]: accept.revision.id },
+    });
+    expect(accepted.ok).toBe(true);
+    expect(accepted.payload).toMatchObject({
+      results: [{ documentId: accept.document.id, status: { state: "accepted" } }],
+    });
+
+    const returned = await make("return.md");
+    const staleReturn = await call("docreview.review.return", {
+      documentId: returned.document.id,
+      revisionIds: { [returned.document.id]: "rev_stale" },
+    });
+    expect(staleReturn.ok).toBe(false);
+    expect(staleReturn.error?.message).toContain("review it before returning");
+    const returnOk = await call("docreview.review.return", {
+      documentId: returned.document.id,
+      reason: "Bitte pruefen",
+      revisionIds: { [returned.document.id]: returned.revision.id },
+    });
+    expect(returnOk.ok).toBe(true);
+    expect(returnOk.payload).toMatchObject({
+      results: [{ documentId: returned.document.id, status: { state: "returned" } }],
+    });
+
+    const incorporated = await make("incorporate.md");
+    const staleIncorporate = await call("docreview.review.incorporate", {
+      documentId: incorporated.document.id,
+      accept: true,
+      revisionIds: { [incorporated.document.id]: "rev_stale" },
+    });
+    expect(staleIncorporate.ok).toBe(false);
+    expect(staleIncorporate.error?.message).toContain("review it before incorporating");
+    const incorporateOk = await call("docreview.review.incorporate", {
+      documentId: incorporated.document.id,
+      accept: true,
+      revisionIds: { [incorporated.document.id]: incorporated.revision.id },
+    });
+    expect(incorporateOk.ok).toBe(true);
+    expect(incorporateOk.payload).toMatchObject({
+      documentId: incorporated.document.id,
+      status: { state: "incorporating" },
+    });
+  });
 });

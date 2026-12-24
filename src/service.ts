@@ -169,7 +169,7 @@ export type DocumentListRow = {
   context: ReviewContext;
   feedback?: FeedbackSummary;
   /** The same document in several formats: every member, and the row that stands for them. */
-  formats?: { id: string; format: DocumentFormat }[];
+  formats?: { id: string; format: DocumentFormat; revisionId: string }[];
   siblingOf?: string;
   /** Recipients and subject of a mail draft: shown next to "Freigeben und senden". */
   mail?: MailDraft;
@@ -485,7 +485,11 @@ export class DocReviewService {
         (a, b) =>
           (rank[a.format] ?? 9) - (rank[b.format] ?? 9) || a.createdAt.localeCompare(b.createdAt),
       );
-      const formats = ordered.map((row) => ({ id: row.id, format: row.format }));
+      const formats = ordered.map((row) => ({
+        id: row.id,
+        format: row.format,
+        revisionId: row.revisionId,
+      }));
       const primary = ordered[0]!;
       for (const row of ordered) {
         row.formats = formats;
@@ -1016,7 +1020,9 @@ export class DocReviewService {
   async revise(input: AgentRevision, actor: string | undefined): Promise<RevisionRecord> {
     const revision = await this.serializeRevise(input, actor);
     this.afterIngest(revision.documentId, "revision");
-    void this.outbox.tick();
+    void this.outbox.tick().catch((error: unknown) => {
+      this.log(`feedback outbox pass failed: ${docReviewErrorMessage(error)}`);
+    });
     return revision;
   }
 
@@ -2260,6 +2266,38 @@ export class DocReviewService {
     );
   }
 
+  /**
+   * Refuses a decision whose reviewed revision is no longer current. A `revisionIds` map
+   * binds every target (the document and its format siblings); the legacy single
+   * `revisionId` keeps binding just the addressed document.
+   */
+  private assertTargetRevisions(
+    targets: DocumentRecord[],
+    input: { revisionId?: string; revisionIds?: Record<string, string> },
+    action: "accepting" | "returning" | "incorporating",
+  ): void {
+    const refuse = (): never => {
+      throw new DocReviewError(
+        "invalid-input",
+        `a newer version arrived meanwhile; review it before ${action}`,
+      );
+    };
+    const document = targets[0];
+    if (input.revisionId && document && document.currentRevisionId !== input.revisionId) {
+      refuse();
+    }
+    if (input.revisionIds && Object.keys(input.revisionIds).length > 0) {
+      for (const target of targets) {
+        const expected = Object.prototype.hasOwnProperty.call(input.revisionIds, target.id)
+          ? input.revisionIds[target.id]
+          : undefined;
+        if (!expected || target.currentRevisionId !== expected) {
+          refuse();
+        }
+      }
+    }
+  }
+
   private async queueFeedback(
     document: DocumentRecord,
     outcome: FeedbackOutcome,
@@ -2290,17 +2328,15 @@ export class DocReviewService {
     by?: string;
     /** When given, the accept applies only to this revision (take back + accept). */
     revisionId?: string;
+    /** Bind every document of a format group to the revision that was reviewed. */
+    revisionIds?: Record<string, string>;
   }): Promise<ReviewActionResult> {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
-      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
-        throw new DocReviewError(
-          "invalid-input",
-          "a newer version arrived meanwhile; review it before accepting",
-        );
-      }
+      const siblings = await this.siblingsOf(document);
+      this.assertTargetRevisions([document, ...siblings], input, "accepting");
       await this.acceptLocked(document.id, { by: input.by });
-      for (const sibling of await this.siblingsOf(document)) {
+      for (const sibling of siblings) {
         await this.acceptLocked(sibling.id, { by: input.by, quiet: true });
       }
     });
@@ -2314,16 +2350,14 @@ export class DocReviewService {
     by?: string;
     /** When given, the return applies only to this revision. */
     revisionId?: string;
+    /** Bind every document of a format group to the revision that was reviewed. */
+    revisionIds?: Record<string, string>;
   }): Promise<ReviewActionResult> {
     const reason = input.reason?.trim().slice(0, 500) || undefined;
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
-      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
-        throw new DocReviewError(
-          "invalid-input",
-          "a newer version arrived meanwhile; review it before returning",
-        );
-      }
+      const siblings = await this.siblingsOf(document);
+      this.assertTargetRevisions([document, ...siblings], input, "returning");
       await this.recordVerdictLocked(
         document,
         {
@@ -2335,7 +2369,7 @@ export class DocReviewService {
         (verdict) =>
           this.queueFeedback(document, "returned", verdict.decidedAt, verdict.decidedAt, reason),
       );
-      for (const sibling of await this.siblingsOf(document)) {
+      for (const sibling of siblings) {
         await this.recordVerdictLocked(sibling, {
           decision: "rework",
           decidedBy: input.by ?? this.defaultAuthor,
@@ -2527,15 +2561,13 @@ export class DocReviewService {
     by?: string;
     /** When given, the request applies only to this revision. */
     revisionId?: string;
+    /** Bind every document of a format group to the revision that was reviewed. */
+    revisionIds?: Record<string, string>;
   }): Promise<ReviewActionResult> {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
-      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
-        throw new DocReviewError(
-          "invalid-input",
-          "a newer version arrived meanwhile; review it before incorporating",
-        );
-      }
+      const siblings = await this.siblingsOf(document);
+      this.assertTargetRevisions([document, ...siblings], input, "incorporating");
       await this.store.appendLifecycle(document.id, {
         type: "incorporate",
         at: this.timestamp(),
@@ -2740,12 +2772,16 @@ export class DocReviewService {
     this.stopBackground();
     this.outbox.start(15_000, wrap);
     const sweep = () => {
+      const fail = (error: unknown) =>
+        this.log(`auto-archive failed: ${docReviewErrorMessage(error)}`);
       const run = async () => {
-        await this.sweepArchive().catch((error: unknown) =>
-          this.log(`auto-archive failed: ${docReviewErrorMessage(error)}`),
-        );
+        await this.sweepArchive().catch(fail);
       };
-      void (wrap ? wrap(run) : run());
+      try {
+        void (wrap ? wrap(run) : run()).catch(fail);
+      } catch (error) {
+        fail(error);
+      }
     };
     this.archiveTimer = setInterval(sweep, 10 * 60_000);
     this.archiveTimer.unref?.();
@@ -2951,7 +2987,7 @@ export class DocReviewService {
         if (/card not found/iu.test(message)) {
           record.detail = "card no longer exists";
         } else if (
-          /unknown method|method not found|not available|not supported|does not support/iu.test(
+          /unknown method|method not found|not implemented|workboard[^\n]*not\s+(?:available|installed)/iu.test(
             message,
           )
         ) {

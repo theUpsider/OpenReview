@@ -1179,6 +1179,58 @@ export function mountReviewEditor(
   function currentRow() {
     return state.documents.find((entry) => entry.id === state.documentId) || null;
   }
+  // The members of a format group the list has shown for this document.
+  function formatMembersOf(id) {
+    const row = state.documents.find((entry) => entry.id === id);
+    if (row && row.formats && row.formats.length > 0) {
+      return row.formats;
+    }
+    for (const entry of state.documents) {
+      if (entry.formats && entry.formats.some((member) => member.id === id)) {
+        return entry.formats;
+      }
+    }
+    return [];
+  }
+  function knownRevision(id, overrides) {
+    if (overrides && overrides[id]) {
+      return overrides[id];
+    }
+    if (state.review && id === state.documentId && state.review.revisionId) {
+      return state.review.revisionId;
+    }
+    const row = state.documents.find((entry) => entry.id === id);
+    if (row && row.revisionId) {
+      return row.revisionId;
+    }
+    for (const entry of state.documents) {
+      const member = (entry.formats || []).find((candidate) => candidate.id === id);
+      if (member && member.revisionId) {
+        return member.revisionId;
+      }
+    }
+    return undefined;
+  }
+  // Every decision carries the revisions it was based on, including format siblings.
+  function revisionIdsFor(ids, overrides) {
+    const revisionIds = {};
+    const add = function (id) {
+      if (!id || Object.prototype.hasOwnProperty.call(revisionIds, id)) {
+        return;
+      }
+      const revisionId = knownRevision(id, overrides);
+      if (revisionId) {
+        revisionIds[id] = revisionId;
+      }
+    };
+    for (const id of ids) {
+      add(id);
+      for (const member of formatMembersOf(id)) {
+        add(member.id);
+      }
+    }
+    return revisionIds;
+  }
   // The one action that fits the state; everything else is in the menu.
   function primaryDecision() {
     const review = state.review;
@@ -1506,8 +1558,9 @@ export function mountReviewEditor(
     const openId = state.documentId;
     const revisionId =
       ids.length === 1 && state.review && ids[0] === openId ? state.review.revisionId : undefined;
+    const revisionIds = revisionIdsFor(ids);
     void write(
-      () => client.accept(ids, revisionId),
+      () => client.accept(ids, revisionId, revisionIds),
       () => {
         const grace = 60;
         lastDecision = { documentIds: ids, at: Date.now(), graceMs: grace * 1000 };
@@ -1550,8 +1603,9 @@ export function mountReviewEditor(
     }
     const reason = el("return-reason").value.trim();
     const revisionId = state.review?.revisionId;
+    const revisionIds = revisionIdsFor([id], revisionId ? { [id]: revisionId } : undefined);
     void write(
-      () => client.returnDocument(id, reason, revisionId),
+      () => client.returnDocument(id, reason, revisionId, revisionIds),
       () => {
         el("return-reason").value = "";
         show(el("return-form"), false);
@@ -1808,10 +1862,12 @@ export function mountReviewEditor(
           revisionId: view.revisionId,
           indexes: Array.from(view.reverted),
         });
-        await client.accept(
-          [id],
-          reverted && reverted.status ? reverted.status.revisionId : undefined,
-        );
+        const nextRevisionId =
+          reverted && reverted.status ? reverted.status.revisionId : undefined;
+        const revisionIds = nextRevisionId
+          ? revisionIdsFor([id], { [id]: nextRevisionId })
+          : undefined;
+        await client.accept([id], nextRevisionId, revisionIds);
       },
       () => {
         lastDecision = { documentIds: [id], at: Date.now(), graceMs: 60_000 };
@@ -4095,7 +4151,11 @@ export function mountReviewEditor(
         // Recorded first: the list shows "Wird eingearbeitet" and the revision knows
         // whether to accept on its own once every remark was applied.
         if (client.incorporate) {
-          await client.incorporate(review.document.id, accept, review.revisionId);
+          const revisionIds = revisionIdsFor(
+            [review.document.id],
+            { [review.document.id]: review.revisionId },
+          );
+          await client.incorporate(review.document.id, accept, review.revisionId, revisionIds);
         }
         try {
           started = (await client.startRevision(snapshot, current)) === true;

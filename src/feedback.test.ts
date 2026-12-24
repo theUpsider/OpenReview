@@ -43,6 +43,30 @@ it("releases the exclusive claim when a pass fails", async () => {
   }
 });
 
+it("logs a failing background pass triggered by retry", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-outbox-"));
+  try {
+    const logs: string[] = [];
+    const outbox = new FeedbackOutbox({
+      root,
+      now: CLOCK,
+      log: (message) => logs.push(message),
+    });
+    await outbox.enqueue(delivery("fb_abc125"));
+    const tick = vi.spyOn(outbox, "tick").mockRejectedValueOnce(new Error("tick boom"));
+    try {
+      await expect(outbox.retry("fb_abc125")).resolves.toMatchObject({ id: "fb_abc125" });
+      await vi.waitFor(() =>
+        expect(logs.some((line) => line.includes("feedback outbox pass failed"))).toBe(true),
+      );
+    } finally {
+      tick.mockRestore();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it("logs a failing initial pass started in the background", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "docreview-outbox-"));
   try {

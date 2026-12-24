@@ -54,6 +54,18 @@ function optionalStringParam(params: Record<string, unknown>, field: string): st
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
+function revisionIdsParam(params: Record<string, unknown>): Record<string, string> | undefined {
+  const value = asRecord(params.revisionIds);
+  if (!value) {
+    return undefined;
+  }
+  const entries = Object.entries(value).filter(
+    (entry): entry is [string, string] =>
+      entry[0].length > 0 && typeof entry[1] === "string" && entry[1].length > 0,
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 /**
  * Canonical base64 in, bytes out. A value that does not decode back to the exact
  * string it came from is refused by name, so a mangled upload cannot silently ingest
@@ -346,23 +358,27 @@ export function registerDocReviewMethods(
     }
     return { results };
   };
-  write("docreview.review.accept", async (params) =>
-    each(params, (documentId) =>
+  write("docreview.review.accept", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return each(params, (documentId) =>
       service().accept({
         documentId,
         ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+        ...(revisionIds ? { revisionIds } : {}),
       }),
-    ),
-  );
-  write("docreview.review.return", async (params) =>
-    each(params, (documentId) =>
+    );
+  });
+  write("docreview.review.return", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return each(params, (documentId) =>
       service().returnDocument({
         documentId,
         ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
         ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
+        ...(revisionIds ? { revisionIds } : {}),
       }),
-    ),
-  );
+    );
+  });
   write("docreview.review.reopen", async (params) =>
     each(params, (documentId) => service().reopen({ documentId })),
   );
@@ -376,13 +392,15 @@ export function registerDocReviewMethods(
   write("docreview.review.withdraw", async (params) =>
     each(params, (documentId) => service().withdraw({ documentId })),
   );
-  write("docreview.review.incorporate", async (params) =>
-    service().incorporate({
+  write("docreview.review.incorporate", async (params) => {
+    const revisionIds = revisionIdsParam(params);
+    return service().incorporate({
       documentId: stringParam(params, "documentId"),
       accept: params.accept === true,
       ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
-    }),
-  );
+      ...(revisionIds ? { revisionIds } : {}),
+    });
+  });
   write("docreview.feedback.retry", async (params) => ({
     feedback: await service().retryFeedback({ deliveryId: stringParam(params, "deliveryId") }),
   }));

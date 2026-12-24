@@ -162,8 +162,12 @@ export class FeedbackOutbox {
       attempts: Math.min(record.attempts, MAX_ATTEMPTS - 1),
     };
     await this.write(next);
-    void this.tick();
+    void this.tick().catch((error: unknown) => this.logPassFailure(error));
     return next;
+  }
+
+  private logPassFailure(error: unknown): void {
+    this.log(`feedback outbox pass failed: ${docReviewErrorMessage(error)}`);
   }
 
   /** Sends every due delivery once; concurrent calls share one pass. */
@@ -260,8 +264,7 @@ export class FeedbackOutbox {
     wrap: (run: () => Promise<void>) => Promise<void> = (run) => run(),
   ): void {
     this.stop();
-    const failed = (error: unknown) =>
-      this.log(`feedback outbox pass failed: ${docReviewErrorMessage(error)}`);
+    const failed = (error: unknown) => this.logPassFailure(error);
     void wrap(() => this.tick()).catch(failed);
     this.timer = setInterval(() => {
       void wrap(() => this.tick()).catch(failed);
