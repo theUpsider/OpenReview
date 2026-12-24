@@ -346,6 +346,49 @@ it("opens the marker menu on right click and changes type and colour as one undo
   );
 });
 
+it("sends the open revisionId for single accept, return and incorporate decisions", async () => {
+  const acceptUi = mount({ annotations: [] });
+  await acceptUi.ready();
+  acceptUi.click(acceptUi.$("#decide-primary")!);
+  await vi.waitFor(() =>
+    expect(acceptUi.request).toHaveBeenCalledWith("docreview.review.accept", {
+      documentIds: ["one"],
+      revisionId: "rev1",
+    }),
+  );
+
+  const returnUi = mount({ annotations: [] });
+  await returnUi.ready();
+  returnUi.click(returnUi.$("#decide-more")!);
+  returnUi.click(returnUi.$('#decide-menu button[data-tone="danger"]')!);
+  (returnUi.$("#return-reason") as HTMLInputElement).value = "Quellen fehlen";
+  const form = returnUi.$("#return-form")!;
+  form.dispatchEvent(
+    new form.ownerDocument.defaultView!.Event("submit", { bubbles: true, cancelable: true }),
+  );
+  await vi.waitFor(() =>
+    expect(returnUi.request).toHaveBeenCalledWith("docreview.review.return", {
+      documentId: "one",
+      reason: "Quellen fehlen",
+      revisionId: "rev1",
+    }),
+  );
+
+  const incorporateUi = mount({ annotations: [remark("a1", 0, 3)] });
+  await incorporateUi.ready();
+  await vi.waitFor(() =>
+    expect(incorporateUi.$("#decide-primary")!.dataset.kind).toBe("incorporate-accept"),
+  );
+  incorporateUi.click(incorporateUi.$("#decide-primary")!);
+  await vi.waitFor(() =>
+    expect(incorporateUi.request).toHaveBeenCalledWith("docreview.review.incorporate", {
+      documentId: "one",
+      accept: true,
+      revisionId: "rev1",
+    }),
+  );
+});
+
 it("opens the menu from the keyboard and offers undo where no mark is selected", async () => {
   const ui = mount();
   await ui.ready();

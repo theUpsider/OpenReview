@@ -98,6 +98,19 @@ describe("annotation edits (domain)", () => {
     expect(updateAnnotation(base, { tool: "highlight", body: "" }, HUMAN).tool).toBe("highlight");
   });
 
+  it("allows non-text edits on a legacy empty comment but still requires text when edited", () => {
+    const legacy: Annotation = { ...remark(), tool: "comment", body: "" };
+    expect(updateAnnotation(legacy, { color: "yellow" }, HUMAN).color).toBe("yellow");
+    expect(updateAnnotation(legacy, { triage: "rejected" }, HUMAN).triage).toBe("rejected");
+    expect(updateAnnotation(legacy, { queued: true }, HUMAN).queuedAt).toBe(HUMAN.at);
+    const deleted = updateAnnotation(legacy, { deleted: true }, HUMAN);
+    expect(updateAnnotation(deleted, { deleted: false }, HUMAN).deletedAt).toBeUndefined();
+    expect(() => updateAnnotation(remark(), { body: "" }, HUMAN)).toThrow(/needs its remark/);
+    expect(() =>
+      updateAnnotation(remark({ tool: "highlight", body: "" }), { tool: "comment" }, HUMAN),
+    ).toThrow(/needs its remark/);
+  });
+
   it("tells an empty marker from a remark", () => {
     expect(isEmptyMarker(remark({ tool: "highlight", body: "" }))).toBe(true);
     expect(isEmptyMarker(remark({ tool: "highlight", body: "warum?" }))).toBe(false);

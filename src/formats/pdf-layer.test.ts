@@ -95,14 +95,18 @@ describe("PDF page selection", () => {
       [18, 32, "vertrag endet.", 0.1],
     ]);
   });
-  it("binds a run after a skipped one to its own place, not to an earlier occurrence", async () => {
-    // pdf.js reads the ligature differently, so the first run matches nothing; the next
-    // run ("file") also occurs inside the skipped text and must not be bound there.
-    const spans = await layer("\ufb01le and file and file", ["file and file", "file"]);
-    const second = spans.find((span) => span[3] === 30);
-    if (second) {
-      expect(second[2]).toBe("file");
-      expect(Number(second[0])).toBeGreaterThanOrEqual("First\n\n".length + 17);
-    }
+  it("drops an ambiguous resync run after skipped text instead of guessing", async () => {
+    // pdf.js reads the ligature differently, so the first run matches nothing. The next
+    // run ("file") occurs twice in the resync window: one occurrence is inside the skipped
+    // text, so binding either would guess.
+    expect(await layer("\ufb01le and file and file", ["file and file", "file"])).toEqual([]);
+  });
+
+  it("binds a unique resync run after skipped text to its own place", async () => {
+    // The first run fails on the ligature; "alpha" occurs exactly once in the resync
+    // window (at source offset 8, absolute 15) and stays on its own PDF item (left 0.1).
+    expect(await layer("\ufb01le and alpha beta", ["file", "alpha"])).toEqual([
+      [15, 20, "alpha", 0.1],
+    ]);
   });
 });

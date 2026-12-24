@@ -359,6 +359,7 @@ export function registerDocReviewMethods(
       service().returnDocument({
         documentId,
         ...(typeof params.reason === "string" ? { reason: params.reason } : {}),
+        ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
       }),
     ),
   );
@@ -379,6 +380,7 @@ export function registerDocReviewMethods(
     service().incorporate({
       documentId: stringParam(params, "documentId"),
       accept: params.accept === true,
+      ...(typeof params.revisionId === "string" ? { revisionId: params.revisionId } : {}),
     }),
   );
   write("docreview.feedback.retry", async (params) => ({

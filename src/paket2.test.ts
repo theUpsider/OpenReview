@@ -86,6 +86,35 @@ describe("one document in several formats", () => {
     expect(wakes[0]?.text).toContain("01-Mietvertrag.txt");
     await svc.withdraw({ documentId: text.document.id }).catch(() => undefined);
   });
+
+  it("refuses to withdraw when a sibling format was already told", async () => {
+    const wakes: { sessionKey: string; text: string }[] = [];
+    const svc = setup(wakes);
+    await svc.init();
+    const origin = { agentId: "writer", sessionKey: "agent:writer:chat" };
+    const md = await svc.ingestBytesIdempotent({
+      name: "01-Mietvertrag.md",
+      bytes: encoder.encode("# Mietvertrag\n"),
+      reference: "chat:md-withdraw",
+      origin,
+    });
+    const txt = await svc.ingestBytesIdempotent({
+      name: "01-Mietvertrag.txt",
+      bytes: encoder.encode("Mietvertrag\n"),
+      reference: "chat:txt-withdraw",
+      origin,
+    });
+    await svc.returnDocument({ documentId: txt.document.id, reason: "Quellen fehlen" });
+    clock = new Date(clock.getTime() + 61_000);
+    await svc.deliverFeedback();
+    expect(wakes).toHaveLength(1);
+    await expect(svc.withdraw({ documentId: md.document.id })).rejects.toThrow(
+      /the creator was already told; use Reopen to take the decision back/u,
+    );
+    expect((await svc.reviewStatus(md.document.id)).state).toBe("returned");
+    expect((await svc.reviewStatus(txt.document.id)).state).toBe("returned");
+    expect((await svc.feedbackRecords(txt.document.id))[0]?.state).toBe("delivered");
+  });
 });
 
 describe("mail draft release", () => {

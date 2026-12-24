@@ -2312,10 +2312,18 @@ export class DocReviewService {
     documentId: string;
     reason?: string;
     by?: string;
+    /** When given, the return applies only to this revision. */
+    revisionId?: string;
   }): Promise<ReviewActionResult> {
     const reason = input.reason?.trim().slice(0, 500) || undefined;
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
+      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
+        throw new DocReviewError(
+          "invalid-input",
+          "a newer version arrived meanwhile; review it before returning",
+        );
+      }
       await this.recordVerdictLocked(
         document,
         {
@@ -2450,13 +2458,49 @@ export class DocReviewService {
       if (!verdict) {
         throw new DocReviewError("invalid-input", "there is no decision to undo");
       }
-      const records = await this.outbox.forDocument(document.id);
-      const record = records.find((candidate) => candidate.verdictAt === verdict.decidedAt);
-      if (record && record.state !== "cancelled" && !(await this.outbox.cancel(record.id))) {
-        throw new DocReviewError(
-          "invalid-input",
-          "the creator was already told; use Reopen to take the decision back",
-        );
+      const targets: { document: DocumentRecord; verdict: Verdict; records: FeedbackRecord[] }[] = [
+        {
+          document,
+          verdict,
+          records: (await this.outbox.forDocument(document.id)).filter(
+            (candidate) => candidate.verdictAt === verdict.decidedAt,
+          ),
+        },
+      ];
+      // The other formats were decided in the same click; they are taken back with it.
+      for (const sibling of await this.siblingsOf(document)) {
+        const theirs = await this.store.readSnapshot(sibling.id, this.timestamp());
+        const own = effectiveVerdict(theirs.verdicts, theirs.lifecycle ?? []);
+        if (own && own.decision === verdict.decision) {
+          targets.push({
+            document: sibling,
+            verdict: own,
+            records: (await this.outbox.forDocument(sibling.id)).filter(
+              (candidate) => candidate.verdictAt === own.decidedAt,
+            ),
+          });
+        }
+      }
+      const active = targets.flatMap((target) =>
+        target.records.filter((record) => record.state !== "cancelled"),
+      );
+      // Check every delivery first: if any decision already reached the creator, nothing
+      // is taken back.
+      for (const record of active) {
+        if (record.state !== "pending" || record.attempts > 0 || record.steps.card) {
+          throw new DocReviewError(
+            "invalid-input",
+            "the creator was already told; use Reopen to take the decision back",
+          );
+        }
+      }
+      for (const record of active) {
+        if (!(await this.outbox.cancel(record.id))) {
+          throw new DocReviewError(
+            "invalid-input",
+            "the creator was already told; use Reopen to take the decision back",
+          );
+        }
       }
       await this.store.appendLifecycle(document.id, {
         type: "verdict-withdrawn",
@@ -2464,18 +2508,13 @@ export class DocReviewService {
         by: input.by ?? this.defaultAuthor,
         verdictAt: verdict.decidedAt,
       });
-      // The other formats were decided in the same click; they are taken back with it.
-      for (const sibling of await this.siblingsOf(document)) {
-        const theirs = await this.store.readSnapshot(sibling.id, this.timestamp());
-        const own = effectiveVerdict(theirs.verdicts, theirs.lifecycle ?? []);
-        if (own && own.decision === verdict.decision) {
-          await this.store.appendLifecycle(sibling.id, {
-            type: "verdict-withdrawn",
-            at: this.timestamp(),
-            by: input.by ?? this.defaultAuthor,
-            verdictAt: own.decidedAt,
-          });
-        }
+      for (const target of targets.slice(1)) {
+        await this.store.appendLifecycle(target.document.id, {
+          type: "verdict-withdrawn",
+          at: this.timestamp(),
+          by: input.by ?? this.defaultAuthor,
+          verdictAt: target.verdict.decidedAt,
+        });
       }
     });
     return this.actionResult(input.documentId);
@@ -2486,9 +2525,17 @@ export class DocReviewService {
     documentId: string;
     accept?: boolean;
     by?: string;
+    /** When given, the request applies only to this revision. */
+    revisionId?: string;
   }): Promise<ReviewActionResult> {
     await this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
+      if (input.revisionId && document.currentRevisionId !== input.revisionId) {
+        throw new DocReviewError(
+          "invalid-input",
+          "a newer version arrived meanwhile; review it before incorporating",
+        );
+      }
       await this.store.appendLifecycle(document.id, {
         type: "incorporate",
         at: this.timestamp(),
@@ -2898,11 +2945,20 @@ export class DocReviewService {
           ...(result.agentId ? { agentId: result.agentId } : {}),
         };
       } catch (error) {
-        // A deleted card cannot take the result; the creator's session still can.
-        if (!/card not found/iu.test(docReviewErrorMessage(error))) {
+        // A deleted card or a Workboard build without the optional feedback RPC cannot take
+        // the result; the creator's session still can.
+        const message = docReviewErrorMessage(error);
+        if (/card not found/iu.test(message)) {
+          record.detail = "card no longer exists";
+        } else if (
+          /unknown method|method not found|not available|not supported|does not support/iu.test(
+            message,
+          )
+        ) {
+          record.detail = "Workboard integration unavailable";
+        } else {
           throw error;
         }
-        record.detail = "card no longer exists";
       }
       record.steps.card = true;
       await save();

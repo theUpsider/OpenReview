@@ -196,36 +196,39 @@ export class FeedbackOutbox {
       if (!claim) {
         continue;
       }
-      const fresh = await this.read(stored.id);
-      if (!fresh || (fresh.state !== "pending" && fresh.state !== "sending")) {
-        await claim();
-        continue;
-      }
-      const record: FeedbackRecord = { ...fresh, state: "sending", attempts: fresh.attempts + 1 };
-      await this.write(record);
       try {
-        await sender(record, () => this.write(record));
-        if (record.superseded) {
-          record.state = "cancelled";
-        } else {
-          record.state = "delivered";
-          record.deliveredAt = this.now().toISOString();
+        const fresh = await this.read(stored.id);
+        if (!fresh || (fresh.state !== "pending" && fresh.state !== "sending")) {
+          continue;
         }
-        delete record.lastError;
-      } catch (error) {
-        const message = docReviewErrorMessage(error);
-        record.lastError = message;
-        if (record.attempts >= MAX_ATTEMPTS) {
-          record.state = "failed";
-        } else {
-          record.state = "pending";
-          const delay = RETRY_DELAYS_MS[Math.min(record.attempts - 1, RETRY_DELAYS_MS.length - 1)]!;
-          record.nextAttemptAt = new Date(this.now().getTime() + delay).toISOString();
+        const record: FeedbackRecord = { ...fresh, state: "sending", attempts: fresh.attempts + 1 };
+        await this.write(record);
+        try {
+          await sender(record, () => this.write(record));
+          if (record.superseded) {
+            record.state = "cancelled";
+          } else {
+            record.state = "delivered";
+            record.deliveredAt = this.now().toISOString();
+          }
+          delete record.lastError;
+        } catch (error) {
+          const message = docReviewErrorMessage(error);
+          record.lastError = message;
+          if (record.attempts >= MAX_ATTEMPTS) {
+            record.state = "failed";
+          } else {
+            record.state = "pending";
+            const delay =
+              RETRY_DELAYS_MS[Math.min(record.attempts - 1, RETRY_DELAYS_MS.length - 1)]!;
+            record.nextAttemptAt = new Date(this.now().getTime() + delay).toISOString();
+          }
+          this.log(`feedback ${record.id} for ${record.documentId} not delivered: ${message}`);
         }
-        this.log(`feedback ${record.id} for ${record.documentId} not delivered: ${message}`);
+        await this.write(record);
+      } finally {
+        await claim();
       }
-      await this.write(record);
-      await claim();
     }
   }
 
@@ -257,11 +260,11 @@ export class FeedbackOutbox {
     wrap: (run: () => Promise<void>) => Promise<void> = (run) => run(),
   ): void {
     this.stop();
-    void wrap(() => this.tick());
+    const failed = (error: unknown) =>
+      this.log(`feedback outbox pass failed: ${docReviewErrorMessage(error)}`);
+    void wrap(() => this.tick()).catch(failed);
     this.timer = setInterval(() => {
-      void wrap(() => this.tick()).catch((error: unknown) =>
-        this.log(`feedback outbox pass failed: ${docReviewErrorMessage(error)}`),
-      );
+      void wrap(() => this.tick()).catch(failed);
     }, intervalMs);
     this.timer.unref?.();
   }

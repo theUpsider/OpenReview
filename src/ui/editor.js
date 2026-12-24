@@ -1504,8 +1504,10 @@ export function mountReviewEditor(
       return;
     }
     const openId = state.documentId;
+    const revisionId =
+      ids.length === 1 && state.review && ids[0] === openId ? state.review.revisionId : undefined;
     void write(
-      () => client.accept(ids),
+      () => client.accept(ids, revisionId),
       () => {
         const grace = 60;
         lastDecision = { documentIds: ids, at: Date.now(), graceMs: grace * 1000 };
@@ -1547,8 +1549,9 @@ export function mountReviewEditor(
       return;
     }
     const reason = el("return-reason").value.trim();
+    const revisionId = state.review?.revisionId;
     void write(
-      () => client.returnDocument(id, reason),
+      () => client.returnDocument(id, reason, revisionId),
       () => {
         el("return-reason").value = "";
         show(el("return-form"), false);
@@ -3481,13 +3484,16 @@ export function mountReviewEditor(
   }
 
   function docSelectionText() {
-    const picked = window.getSelection ? window.getSelection() : null;
-    if (!picked || picked.isCollapsed) {
+    const range = selectionRange();
+    if (!range || range.collapsed) {
       return "";
     }
-    const node = picked.anchorNode;
-    const inside = node && (el("doc").contains(node) || el("pages").contains(node));
-    return inside ? String(picked) : "";
+    const doc = el("doc");
+    const pages = el("pages");
+    const inside =
+      (doc.contains(range.startContainer) && doc.contains(range.endContainer)) ||
+      (pages.contains(range.startContainer) && pages.contains(range.endContainer));
+    return inside ? range.toString() : "";
   }
 
   function openMenu(items, x, y) {
@@ -3495,13 +3501,12 @@ export function mountReviewEditor(
     menuReturn = root.activeElement || null;
     menu.replaceChildren(...items);
     menu.hidden = false;
-    const frame = root.host ? root.host.getBoundingClientRect() : { left: 0, top: 0 };
     const width = menu.offsetWidth || 220;
     const height = menu.offsetHeight || 300;
     const maxX = (window.innerWidth || 1024) - width - 8;
     const maxY = (window.innerHeight || 768) - height - 8;
-    menu.style.left = Math.max(8, Math.min(x, maxX)) - (frame.left || 0) + "px";
-    menu.style.top = Math.max(8, Math.min(y, maxY)) - (frame.top || 0) + "px";
+    menu.style.left = Math.max(8, Math.min(x, maxX)) + "px";
+    menu.style.top = Math.max(8, Math.min(y, maxY)) + "px";
     const first = menu.querySelector(".ctx-item:not(:disabled)");
     if (first) {
       first.focus();
@@ -4090,7 +4095,7 @@ export function mountReviewEditor(
         // Recorded first: the list shows "Wird eingearbeitet" and the revision knows
         // whether to accept on its own once every remark was applied.
         if (client.incorporate) {
-          await client.incorporate(review.document.id, accept);
+          await client.incorporate(review.document.id, accept, review.revisionId);
         }
         try {
           started = (await client.startRevision(snapshot, current)) === true;
@@ -4186,9 +4191,9 @@ export function mountReviewEditor(
     );
   }
 
-  // Offsets count the document text only: live captions are CSS, not text nodes.
-  function docSelection() {
-    const container = el("pages").hidden ? el("doc") : el("pages");
+  // ShadowRoot-aware selection: native tabs expose root.getSelection, other hosts may
+  // only offer a composed range through window.getSelection().
+  function selectionRange() {
     const current = root.getSelection?.() ?? window.getSelection();
     let range = current?.rangeCount ? current.getRangeAt(0) : null;
     if (root.host && current?.getComposedRanges && !root.getSelection) {
@@ -4199,6 +4204,13 @@ export function mountReviewEditor(
         range.setEnd(composed.endContainer, composed.endOffset);
       }
     }
+    return range;
+  }
+
+  // Offsets count the document text only: live captions are CSS, not text nodes.
+  function docSelection() {
+    const container = el("pages").hidden ? el("doc") : el("pages");
+    const range = selectionRange();
     if (
       !range ||
       range.collapsed ||

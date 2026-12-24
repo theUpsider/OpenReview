@@ -96,14 +96,22 @@ export function createReviewClient(host: ControlUiHost, signal: AbortSignal) {
     },
     accept: (documentIds: string[], revisionId?: string) =>
       write("docreview.review.accept", { documentIds, ...(revisionId ? { revisionId } : {}) }),
-    returnDocument: (documentId: string, reason?: string) =>
-      write("docreview.review.return", { documentId, ...(reason ? { reason } : {}) }),
+    returnDocument: (documentId: string, reason?: string, revisionId?: string) =>
+      write("docreview.review.return", {
+        documentId,
+        ...(reason ? { reason } : {}),
+        ...(revisionId ? { revisionId } : {}),
+      }),
     reopen: (documentIds: string[]) => write("docreview.review.reopen", { documentIds }),
     withdraw: (documentId: string) => write("docreview.review.withdraw", { documentId }),
     release: (input: { documentId: string; revisionId: string; sha256: string }) =>
       write("docreview.review.release", input),
-    incorporate: (documentId: string, accept: boolean) =>
-      write("docreview.review.incorporate", { documentId, accept }),
+    incorporate: (documentId: string, accept: boolean, revisionId?: string) =>
+      write("docreview.review.incorporate", {
+        documentId,
+        accept,
+        ...(revisionId ? { revisionId } : {}),
+      }),
     retryFeedback: (deliveryId: string) => write("docreview.feedback.retry", { deliveryId }),
     archive: (documentIds: string[]) => write("docreview.documents.archive", { documentIds }),
     restore: (documentId: string) => write("docreview.documents.restore", { documentId }),

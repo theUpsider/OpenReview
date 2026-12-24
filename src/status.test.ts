@@ -22,13 +22,13 @@ type Sent = {
   wakes: { sessionKey: string; key: string; text: string }[];
 };
 
-function ports(sent: Sent, options: { failCard?: number } = {}): FeedbackPorts {
+function ports(sent: Sent, options: { failCard?: number; cardError?: string } = {}): FeedbackPorts {
   let failures = options.failCard ?? 0;
   return {
     async cardFeedback(input) {
       if (failures > 0) {
         failures -= 1;
-        throw new Error("workboard unavailable");
+        throw new Error(options.cardError ?? "workboard unavailable");
       }
       sent.cards.push(input);
       return { wakeSessionKey: "agent:ops:card-session", agentId: "ops" };
@@ -262,6 +262,33 @@ describe("one-click decisions and the feedback outbox", () => {
     expect(rows[0]?.feedback).toMatchObject({ state: "delivered", target: { kind: "card" } });
   });
 
+  it("wakes the creator when the optional Workboard feedback RPC is not registered", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent, {
+      feedback: ports(sent, {
+        failCard: 1,
+        cardError: "unknown method: workboard.reviewRequests.feedback",
+      }),
+    });
+    await svc.init();
+    const { document } = await ingest(svc, "Text", {
+      agentId: "writer",
+      sessionKey: "agent:writer:chat",
+      cardId: "card-1",
+    });
+    await svc.accept({ documentId: document.id });
+    advance(61_000);
+    await svc.deliverFeedback();
+    expect(sent.cards).toHaveLength(0);
+    expect(sent.wakes.map((wake) => wake.sessionKey)).toEqual(["agent:writer:chat"]);
+    const [record] = await svc.feedbackRecords(document.id);
+    expect(record).toMatchObject({
+      state: "delivered",
+      steps: { card: true, wake: true },
+      detail: "Workboard integration unavailable",
+    });
+  });
+
   it("falls back to the agent's main session when the creating session is gone", async () => {
     const sent: Sent = { cards: [], wakes: [] };
     const svc = service(sent);
@@ -274,6 +301,27 @@ describe("one-click decisions and the feedback outbox", () => {
     advance(61_000);
     await svc.deliverFeedback();
     expect(sent.wakes.map((wake) => wake.sessionKey)).toEqual(["agent:writer:main"]);
+  });
+
+  it("refuses a stale revisionId for accept, return and incorporate", async () => {
+    const sent: Sent = { cards: [], wakes: [] };
+    const svc = service(sent);
+    await svc.init();
+    const acceptDoc = await ingest(svc, "Accept text", {}, "chat:accept");
+    const returnDoc = await ingest(svc, "Return text", {}, "chat:return");
+    const incorporateDoc = await ingest(svc, "Incorporate text", {}, "chat:incorporate");
+    await expect(
+      svc.accept({ documentId: acceptDoc.document.id, revisionId: "rev_stale" }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before accepting/u);
+    await expect(
+      svc.returnDocument({ documentId: returnDoc.document.id, revisionId: "rev_stale" }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before returning/u);
+    await expect(
+      svc.incorporate({ documentId: incorporateDoc.document.id, revisionId: "rev_stale" }),
+    ).rejects.toThrow(/newer version arrived meanwhile; review it before incorporating/u);
+    expect((await svc.reviewStatus(acceptDoc.document.id)).state).toBe("new");
+    expect((await svc.reviewStatus(returnDoc.document.id)).state).toBe("new");
+    expect((await svc.reviewStatus(incorporateDoc.document.id)).state).toBe("new");
   });
 
   it("accepts on its own after Einarbeiten und abnehmen applied every remark", async () => {

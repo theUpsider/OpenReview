@@ -306,6 +306,57 @@ it("sends editor actions to their scoped RPCs and surfaces Gateway errors", asyn
   });
 });
 
+it("reads the ShadowRoot selection and keeps viewport coordinates for the context menu", async () => {
+  const ui = mount();
+  await ui.ready();
+  const range = ui.dom.window.document.createRange();
+  range.selectNodeContents(ui.query("#doc mark"));
+  Object.defineProperty(ui.root, "getSelection", {
+    value: () => ({ rangeCount: 1, getRangeAt: () => range }),
+  });
+  Object.defineProperty(ui.root.host, "getBoundingClientRect", {
+    value: () => ({ left: 100, top: 200, right: 500, bottom: 600, width: 400, height: 400 }),
+  });
+  ui.query("#doc").dispatchEvent(
+    new ui.dom.window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 12,
+      clientY: 34,
+    }),
+  );
+  const menu = ui.query("#ctx-menu");
+  expect(menu.hidden).toBe(false);
+  expect(menu.textContent).toContain("Highlight");
+  expect(menu.textContent).not.toContain("Redo");
+  expect(menu.style.left).toBe("12px");
+  expect(menu.style.top).toBe("34px");
+});
+
+it("resolves a composed ShadowRoot selection when the ShadowRoot has no getSelection", async () => {
+  const ui = mount();
+  await ui.ready();
+  const range = ui.dom.window.document.createRange();
+  range.selectNodeContents(ui.query("#doc mark"));
+  Object.defineProperty(ui.root, "getSelection", { configurable: true, value: undefined });
+  Object.defineProperty(ui.dom.window, "getSelection", {
+    configurable: true,
+    value: () => ({ rangeCount: 0, getComposedRanges: () => [range] }),
+  });
+  ui.query("#doc").dispatchEvent(
+    new ui.dom.window.MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 20,
+      clientY: 20,
+    }),
+  );
+  const menu = ui.query("#ctx-menu");
+  expect(menu.hidden).toBe(false);
+  expect(menu.textContent).toContain("Highlight");
+  expect(menu.textContent).not.toContain("Redo");
+});
+
 it("ignores late responses after selecting another document or aborting the view", async () => {
   const first = Promise.withResolvers<{ text: string }>();
   const last = Promise.withResolvers<{ text: string }>();

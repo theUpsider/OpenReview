@@ -619,7 +619,12 @@ export function updateAnnotation(
   if (Object.keys(after).length === 0) {
     return annotation;
   }
-  if (!isDeleted(next) && TOOLS_REQUIRING_BODY.has(next.tool) && next.body.trim().length === 0) {
+  if (
+    (after.body !== undefined || after.tool !== undefined) &&
+    !isDeleted(next) &&
+    TOOLS_REQUIRING_BODY.has(next.tool) &&
+    next.body.trim().length === 0
+  ) {
     throw new DocReviewError("invalid-input", `a ${next.tool} annotation needs its remark text`);
   }
   return withHistory(next, historyEntry({ at, by, origin, action, before, after }));

@@ -210,6 +210,7 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
             service().returnDocument({
               documentId,
               ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+              ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
             }),
           ),
         }),
@@ -229,6 +230,7 @@ export function createReviewHttpHandler(options: ReviewHttpOptions) {
           service().incorporate({
             documentId: str(body, "documentId"),
             accept: body.accept === true,
+            ...(typeof body.revisionId === "string" ? { revisionId: body.revisionId } : {}),
           }),
         "/api/feedback/retry": async (body) => ({
           feedback: await service().retryFeedback({ deliveryId: str(body, "deliveryId") }),
